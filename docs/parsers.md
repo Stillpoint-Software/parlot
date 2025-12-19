@@ -1,5 +1,14 @@
 # List of parser combinators
 
+> **Important:** To use the parsers documented below, you must add the following import statements to your file:
+> ```c#
+> using Parlot.Fluent;
+> using static Parlot.Fluent.Parsers;
+> ```
+> The `using static` statement makes `Terms`, `Literals`, and other parser combinators (like `ZeroOrOne`, `Between`, `Deferred`, etc.) directly accessible.
+>
+> If your project has `ImplicitUsings` (Global Usings) enabled, the static import is included automatically.
+
 > Note: when samples use a local `input` variable representing the input text to parse, and a `parser` variable, the result is usually the outcome of calling `var result = parser.Parse(input)` or `var success = parser.TryParse(input, out var result)`.
 
 ## Terms and Literals
@@ -8,11 +17,13 @@ These are lowest level elements of a grammar, like a `'.'` (dot), predefined str
 In Parlot they usually are accessed from the `Literals` or `Terms` classes, with the difference that `Terms` will return a parser that
 accepts blank spaces before the element.
 
-Terms and Literals are accessed using the `Parsers.Terms` and `Parsers.Literals` static classes.
+Terms and Literals are accessed using the `Terms` and `Literals` properties from the `Parsers` static class (imported via `using static Parlot.Fluent.Parsers;`).
 
 ### WhiteSpace
 
-Matches blank spaces, optionally including new lines. Returns a `TextSpan` with the matched spaces. This parser is not available in the `Terms` static class.
+#### Literals.WhiteSpace()
+
+Matches blank spaces, optionally including new lines. Returns a `TextSpan` with the matched spaces. 
 
 ```c#
 Parser<TextSpan> WhiteSpace(bool includeNewLines = false)
@@ -31,9 +42,53 @@ Result:
 "   \t"
 ```
 
+#### Terms.WhiteSpace()
+
+Matches the `WhiteSpaceParser` configured in the current context.
+
+```c#
+Parser<TextSpan> WhiteSpace()
+```
+
+When used from `Terms` it parses whitespace (or comments) as defined in the `ParseContext` or from `WithWhiteSpaceParser(parser)`.
+
+When used from `Literals` it parses standard white spaces.
+
+Usage:
+
+```c#
+var parser = Literals.Text("hello").And(Terms.WhiteSpace()).And(Literals.Text("world"));
+parser.Parse("hello   world"); // success
+parser.Parse("helloworld"); // failure
+```
+
 ### NonWhiteSpace
 
 Matches any non-blank spaces, optionally including new lines. Returns a `TextSpan` with the matched characters.  
+
+### Select
+
+Selects the parser to execute at runtime. Use it when the next parser depends on mutable state or a custom `ParseContext` implementation.
+
+```c#
+Parser<T> Select<T>(Func<ParseContext, Parser<T>> selector)
+Parser<T> Select<C, T>(Func<C, Parser<T>> selector) where C : ParseContext
+```
+
+Usage:
+
+```c#
+var parser = Select<CustomContext, string>(context =>
+{
+    return context.PreferYes ? Literals.Text("yes") : Literals.Text("no");
+});
+
+var result = parser.Parse(new CustomContext(new Scanner("yes")) { PreferYes = true });
+```
+`CustomContext` is an application-defined type that derives from `ParseContext` and exposes additional configuration.
+
+
+If the selector returns `null`, the `Select` parser fails without consuming any input. Capture additional state through closures or custom `ParseContext` properties when needed.
 
 ```c#
 Parser<TextSpan> NonWhiteSpace(bool includeNewLines = false)
@@ -85,7 +140,7 @@ Usage:
 
 ```c#
 var input = "hello world";
-var parser = Terms.Char("h");
+var parser = Terms.Char('h');
 ```
 
 Result:
@@ -93,6 +148,40 @@ Result:
 ```
 'h'
 ```
+
+### Keyword
+
+Matches a keyword string, ensuring the following character is not a letter. This prevents partial matches of identifiers that start with the keyword text.
+
+```c#
+Parser<string> Keyword(string text, bool caseInsensitive = false)
+```
+
+This is useful when parsing programming language constructs like `if`, `while`, `return`, etc., where you want to match the exact keyword but not as part of a longer identifier.
+
+Usage:
+
+```c#
+var input = "if(x > 5)";
+var parser = Terms.Keyword("if");
+var result = parser.Parse(input);
+```
+
+Result:
+
+```
+"if"
+```
+
+However, parsing `"ifoo"` would fail:
+
+```c#
+var input = "ifoo";
+var parser = Terms.Keyword("if");
+var result = parser.Parse(input); // Returns null - failure
+```
+
+Any non-letter is considered valid after a keyword (non-letters): `(`, `)`, `;`, `,`, whitespace, digits, `_`, `$`, etc.
 
 ### Integer
 
@@ -121,6 +210,8 @@ Matches a numeric value with optional digits and leading sign. The exponent is s
 ```c#
 Parser<decimal> Decimal()
 ```
+
+NB: This is equivalent to `Number<decimal>()` and only exists for backward compatibility purposes.
 
 Usage:
 
@@ -159,7 +250,7 @@ Result:
 
 ### String
 
-Matches a quoted string literal, optionally use single or double enclosing quotes.
+Matches a quoted string literal with escape sequences. Use this parser to parse strings from a programming language.
 
 ```c#
 Parser<TextSpan> String(StringLiteralQuotes quotes = StringLiteralQuotes.SingleOrDouble)
@@ -226,6 +317,12 @@ abab
 Matches any chars from a list of chars.
 
 ```c#
+Parser<TextSpan> AnyOf(string values, int minSize = 1, int maxSize = 0)
+```
+
+The following overloads are available when targeting .NET 8 or later and use vectorized parsing for better performance.
+
+```c#
 Parser<TextSpan> AnyOf(ReadOnlySpan<char> values, int minSize = 1, int maxSize = 0)
 Parser<TextSpan> AnyOf(SearchValue<char> searchValues, int minSize = 1, int maxSize = 0)
 ```
@@ -235,6 +332,34 @@ Usage:
 ```c#
 var input = "ababcad";
 var parser = Terms.AnyOf("ab");
+```
+
+Result:
+
+```
+abab
+```
+
+### NoneOf
+
+Matches any other chars than the ones specified.
+
+```c#
+Parser<TextSpan> NoneOf(string values, int minSize = 1, int maxSize = 0)
+```
+
+The following overloads are available when targeting .NET 8 or later and use vectorized parsing for better performance.
+
+```c#
+Parser<TextSpan> NoneOf(ReadOnlySpan<char> values, int minSize = 1, int maxSize = 0)
+Parser<TextSpan> NoneOf(SearchValue<char> searchValues, int minSize = 1, int maxSize = 0)
+```
+
+Usage:
+
+```c#
+var input = "ababcad";
+var parser = Terms.NoneOf("cd");
 ```
 
 Result:
@@ -387,7 +512,7 @@ Assert.Equal(12, result.Item2);
 
 ### ZeroOrOne
 
-Makes an existing parser optional.
+Makes an existing parser optional. The method can also be be post-fixed.
 
 ```c#
 Parser<T> ZeroOrOne<T>(Parser<T> parser)
@@ -397,6 +522,7 @@ Usage:
 
 ```c#
 var parser = ZeroOrOne(Terms.Text("hello"));
+// or Terms.Text("hello").ZeroOrOne()
 parser.Parse("hello");
 parser.Parse(""); // returns null but with a successful state
 ```
@@ -408,18 +534,37 @@ Result:
 null
 ```
 
-### ZeroOrMany
+### Optional
 
-Executes a parser as long as it's successful. The result is a list of all individual results.
+Makes an existing parser optional by always returning an `Option<T>` result. It is then easy to know if the parser was successful or not by using the `HasValue` property.
 
 ```c#
-Parser<List<T>> ZeroOrMany<T>(Parser<T> parser)
+static Parser<Option<T>> Optional<T>(this Parser<T> parser)
+```
+
+Usage:
+
+```c#
+var parser = Terms.Text("hello").Optional();
+parser.Parse("hello"); // HasValue -> true
+parser.Parse(""); // HasValue -> false
+```
+
+Use the `OrSome<T>()` method to provide a default value if the `Option<T>` instance has no value.
+
+### ZeroOrMany
+
+Executes a parser as long as it's successful. The result is a list of all individual results. The method can also be post-fixed.
+
+```c#
+Parser<IReadOnlyList<T> ZeroOrMany<T>(Parser<T> parser)
 ```
 
 Usage:
 
 ```c#
 var parser = ZeroOrMany(Terms.Text("hello"));
+// or Terms.Text("hello").ZeroOrMany()
 parser.Parse("hello hello");
 parser.Parse("");
 ```
@@ -433,16 +578,17 @@ Result:
 
 ### OneOrMany
 
-Executes a parser as long as it's successful, and is successful if at least one occurrence is found. The result is a list of all individual results.
+Executes a parser as long as it's successful, and is successful if at least one occurrence is found. The result is a list of all individual results. The method can also be post-fixed.
 
 ```c#
-Parser<List<T>> OneOrMany<T>(Parser<T> parser)
+Parser<IReadOnlyList<T> OneOrMany<T>(Parser<T> parser)
 ```
 
 Usage:
 
 ```c#
 var parser = OneOrMany(Terms.Text("hello"));
+// or Terms.Text("hello").OneOrMany()
 parser.Parse("hello hello");
 parser.Parse("");
 ```
@@ -484,7 +630,7 @@ null // success
 Matches all occurrences of a parser that are separated by another one. If a separator is not followed by a value, it is not consumed.
 
 ```
-Parser<List<T>> Separated<U, T>(Parser<U> separator, Parser<T> parser)
+Parser<IReadOnlyList<T> Separated<U, T>(Parser<U> separator, Parser<T> parser)
 ```
 
 Usage:
@@ -527,7 +673,7 @@ Result:
 
 ### SkipWhiteSpace
 
-Matches a parser after any blank spaces. This parser respects the `Scanner` options related to multi-line grammars.
+Matches a parser after any blank spaces. This parser respects the `Scanner.WhiteSpaceParser` option.
 
 
 ```c#
@@ -550,6 +696,72 @@ Result:
 ```
 
 > Note: This parser is used by all Terms (e.g., Terms.Text) to skip blank spaces before a Literal.
+
+### WithWhiteSpaceParser
+
+Temporarily sets a custom whitespace parser for the inner parser. The custom whitespace parser is used to skip whitespace within the scope of the wrapped parser, then the previous whitespace parser is restored.
+
+This allows grammars to define custom whitespace handling for specific parts of the grammar.
+
+```c#
+Parser<T> WithWhiteSpaceParser<T>(this Parser<T> parser, Parser<TextSpan> whiteSpaceParser)
+```
+
+Usage:
+
+```c#
+var hello = Terms.Text("hello");
+var world = Terms.Text("world");
+var parser = hello.And(world).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char('.'))));
+
+parser.Parse("..hello.world");  // Succeeds - dots are treated as whitespace
+parser.Parse("hello world");     // Fails - regular spaces are not whitespace
+```
+
+Result:
+
+```
+("hello", "world")
+null
+```
+
+This parser can be nested, with each level managing its own whitespace context:
+
+```c#
+var a = Terms.Text("a");
+var b = Terms.Text("b");
+var c = Terms.Text("c");
+
+var inner = a.And(b).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char('.'))));
+var outer = inner.And(c).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char('-'))));
+
+outer.Parse("a.b-c");  // Inner uses '.', outer uses '-' as whitespace
+```
+
+> Note: The custom whitespace parser must return a `TextSpan`. Use `Capture()` to wrap parsers that don't return `TextSpan`.
+
+### WithComments
+
+Based on `WithWhiteSpaceParser`, this helper makes it easier to define custom comments syntax.
+
+Usage:
+
+```c#
+var hello = Terms.Text("hello");
+var world = Terms.Text("world");
+var parser = hello.And(world)
+    .WithComments(builder =>
+    {
+        builder.WithSingleLine("--");
+        builder.WithSingleLine("#");
+        builder.WithMultiLine("/*", "*/");
+    });
+
+parser.Parse("hello -- comment\n world");
+parser.Parse("hello -- comment\r\n world");
+parser.Parse("hello # comment\n world");
+parser.Parse("hello /* multiline\n comment\n */ world");
+```
 
 ### Deferred
 
@@ -640,7 +852,9 @@ Convert the result of a parser. This is usually used to create custom data struc
 ```c#
 Parser<U> Then<U>(Func<T, U> conversion)
 Parser<U> Then<U>(Func<ParseContext, T, U> conversion)
+Parser<U> Then<U>(Func<ParseContext, int, int, T, U> conversion)
 Parser<U> Then<U>(U value)
+Parser<U?> Then<U>() // Converts the result to `U`
 ```
 
 Usage:
@@ -670,6 +884,28 @@ var parser = OneOf(
 );
 ```
 
+#### Accessing Start and End Positions
+
+The `Func<ParseContext, int, int, T, U>` overload provides access to the start and end offsets of the parsed result:
+
+```c#
+var parser = Literals.Identifier().Then((context, start, end, value) =>
+{
+    var length = end - start;
+    return $"Parsed '{value}' at offset {start}, length {length}";
+});
+
+parser.Parse("hello");
+```
+
+Result:
+
+```
+"Parsed 'hello' at offset 0, length 5"
+```
+
+> **Note:** The start and end parameters are integer offsets (positions in the input buffer), not `TextPosition` objects. For `Literals` parsers, these offsets correspond exactly to where the parser matched. For `Terms` parsers (which skip whitespace), the behavior differs slightly between compiled and non-compiled modes due to how whitespace skipping is handled in the compilation process.
+
 ### Else
 
 Returns a value if the previous parser failed.
@@ -689,6 +925,8 @@ Result:
 (0, "years")
 (123, "years")
 ```
+
+NB: This is similar to using `Optional()` since the result is always successful, but `Else()` returns a value. Use `Optional()` if you need to know if the parser was successful or not, and `Else()` if you only care about having a value as a result.
 
 ### ThenElse
 
@@ -788,7 +1026,47 @@ Parser<T> When(Func<ParseContext, T, bool> predicate)
 
 To evaluate a condition before a parser is executed use the `If` parser instead.
 
-### If
+### WhenFollowedBy
+
+Ensures that the result of the current parser is followed by another parser without consuming its input. This implements positive lookahead.
+
+```c#
+Parser<T> WhenFollowedBy<U>(Parser<U> lookahead)
+```
+
+Usage:
+
+```c#
+// Parse a number only if it's followed by a colon
+var parser = Literals.Integer().WhenFollowedBy(Literals.Char(':'));
+parser.Parse("42:"); // success, returns 42
+parser.Parse("42");  // failure, lookahead doesn't match
+```
+
+The lookahead parser is checked at the current position but doesn't consume input. If the lookahead fails, the entire parser fails and the cursor is reset to the beginning.
+
+### WhenNotFollowedBy
+
+Ensures that the result of the current parser is NOT followed by another parser without consuming its input. This implements negative lookahead.
+
+```c#
+Parser<T> WhenNotFollowedBy<U>(Parser<U> lookahead)
+```
+
+Usage:
+
+```c#
+// Parse a number only if it's NOT followed by a colon
+var parser = Literals.Integer().WhenNotFollowedBy(Literals.Char(':'));
+parser.Parse("42");  // success, returns 42
+parser.Parse("42:"); // failure, lookahead matches
+```
+
+The lookahead parser is checked at the current position but doesn't consume input. If the lookahead succeeds, the entire parser fails and the cursor is reset to the beginning.
+
+### If (Deprecated)
+
+NB: This parser can be rewritten using `Select` (and `Fail`) which is more flexible and simpler to understand.
 
 Executes a parser only if a condition is true.
 
@@ -800,8 +1078,7 @@ To evaluate a condition before a parser is executed use the `If` parser instead.
 
 ### Switch
 
-Returns the next parser based on some custom logic that can't be defined statically. It is typically used in conjunction with a `ParseContext` instance
-which has custom options.
+Returns a parser using custom logic based on previous results.
 
 ```c#
 Parser<U> Switch<U>(Func<ParseContext, T, Parser<U>> action)
@@ -810,11 +1087,15 @@ Parser<U> Switch<U>(Func<ParseContext, T, Parser<U>> action)
 Usage:
 
 ```c#
-var parser = Terms.Integer().And(Switch((context, x) =>
-{
-    var customContext = context as CustomParseContext;
-    return Literals.Char(customContext.IntegerSeparator);
-});
+var parser = Terms.Integer().Switch((context, i) =>
+        {
+            // Valid entries: "1 is odd", "2 is even"
+            // Invalid: "7 is even"
+
+            return i % 2 == 0
+            ? Terms.Text("is odd")
+            : Terms.Text("is even");
+        });
 ```
 
 For performance reasons it is recommended to return a singleton (or static) Parser instance. Otherwise each `Parse` execution will allocate a new Parser instance.
@@ -828,6 +1109,9 @@ Parser<T> Eof()
 ```
 
 ### Discard
+
+> This parser has been obsoleted. Use `Then` instead as it provides the same behavior
+and more options.
 
 Discards the previous result and replaces it with the default value or a custom one.
 
@@ -855,6 +1139,8 @@ Returns any characters until the specified parser is matched.
 Parser<TextSpan> AnyCharBefore<T>(Parser<T> parser, bool canBeEmpty = false, bool failOnEof = false, bool consumeDelimiter = false)
 ```
 
+It is important to use `AnyCharBefore(a.Or(b))` instead of `AnyCharBefore(a).Or(AnyCharBefore(b))` for performance reasons. Otherwise the first parser will have to look ahead for the whole source if only the second parser can be matched. By using a single `AnyCharBefore`, it will check whatever is first in the source, and then jump to the next option.
+
 ### Always
 
 Always returns successfully, with an optional return type or value.
@@ -865,6 +1151,15 @@ Parser<object> Always()
 Parser<T> Always<T>(T value)
 ```
 
+### Fail
+
+A parser that returns a failed attempt. Used when a Parser needs to be returned but one that should depict a failure.
+
+```c#
+Parser<T> Fail<T>()
+Parser<object> Fail()
+```
+
 ### OneOf
 
 Like [Or](#Or), with an unlimited list of parsers.
@@ -872,3 +1167,7 @@ Like [Or](#Or), with an unlimited list of parsers.
 ```c#
 Parser<T> OneOf<T>(params Parser<T>[] parsers)
 ```
+
+## Comments
+
+Whitespaces are parsed automatically when using `Terms` helper methods. To use custom comments 

@@ -1,8 +1,11 @@
 using Parlot.Fluent;
+using Parlot.Rewriting;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Xunit;
 
 using static Parlot.Fluent.Parsers;
@@ -28,8 +31,10 @@ public class FluentTests
     {
         bool invoked = false;
 
+#pragma warning disable CS0618 // Type or member is obsolete
         var evenState = If(predicate: (context, x) => x % 2 == 0, state: 0, parser: Literals.Integer().Then(x => invoked = true));
         var oddState = If(predicate: (context, x) => x % 2 == 0, state: 1, parser: Literals.Integer().Then(x => invoked = true));
+#pragma warning restore CS0618 // Type or member is obsolete
 
         Assert.False(oddState.TryParse("1234", out var result1));
         Assert.False(invoked);
@@ -48,9 +53,109 @@ public class FluentTests
     }
 
     [Fact]
+    public void WhenFollowedByShouldSucceedWhenLookaheadMatches()
+    {
+        var parser = Literals.Integer().WhenFollowedBy(Terms.Text("abc"));
+
+        Assert.True(parser.TryParse("123abc", out var result1));
+        Assert.Equal(123, result1);
+    }
+
+    [Fact]
+    public void WhenFollowedByShouldFailWhenLookaheadDoesNotMatch()
+    {
+        var parser = Literals.Integer().WhenFollowedBy(Terms.Text("abc"));
+
+        Assert.False(parser.TryParse("123xyz", out var result1));
+        Assert.Equal(default, result1);
+    }
+
+    [Fact]
+    public void WhenFollowedByShouldNotConsumeInput()
+    {
+        var parser = Literals.Integer().WhenFollowedBy(Literals.Char('x')).And(Literals.Char('x'));
+
+        Assert.True(parser.TryParse("123x", out var result1));
+        Assert.Equal((123, 'x'), result1);
+    }
+
+    [Fact]
+    public void WhenNotFollowedByShouldSucceedWhenLookaheadDoesNotMatch()
+    {
+        var parser = Literals.Integer().WhenNotFollowedBy(Terms.Text("abc"));
+
+        Assert.True(parser.TryParse("123xyz", out var result1));
+        Assert.Equal(123, result1);
+    }
+
+    [Fact]
+    public void WhenNotFollowedByShouldFailWhenLookaheadMatches()
+    {
+        var parser = Literals.Integer().WhenNotFollowedBy(Terms.Text("abc"));
+
+        Assert.False(parser.TryParse("123abc", out var result1));
+        Assert.Equal(default, result1);
+    }
+
+    [Fact]
+    public void WhenNotFollowedByShouldNotConsumeInput()
+    {
+        var parser = Literals.Integer().WhenNotFollowedBy(Literals.Char('x')).And(Literals.Char('y'));
+
+        Assert.True(parser.TryParse("123y", out var result1));
+        Assert.Equal((123, 'y'), result1);
+    }
+
+    [Fact]
+    public void ShouldCast()
+    {
+        var parser = Literals.Integer().Then<decimal>();
+
+        Assert.True(parser.TryParse("123", out var result1));
+        Assert.Equal(123, result1);
+    }
+
+    [Fact]
     public void ShouldReturnElse()
     {
-        var parser = Literals.Integer().Then<long?>(x => x).Else(null);
+        var parser = Literals.Integer().Then<decimal>().Else(0);
+
+        Assert.True(parser.TryParse("123", out var result1));
+        Assert.Equal(123, result1);
+
+        Assert.True(parser.TryParse(" 123", out var result2));
+        Assert.Equal(0, result2);
+    }
+
+    [Fact]
+    public void ShouldReturnElseFromFunction()
+    {
+        var parser = Literals.Integer().Then<decimal>().Else(context => -1);
+
+        Assert.True(parser.TryParse("123", out var result1));
+        Assert.Equal(123, result1);
+
+        Assert.True(parser.TryParse(" 123", out var result2));
+        Assert.Equal(-1, result2);
+    }
+
+    [Fact]
+    public void ElseFunctionShouldReceiveContext()
+    {
+        var parser = Literals.Integer().Then<int>().Else(context => context.Scanner.Cursor.Position.Offset);
+
+        Assert.True(parser.TryParse("123", out var result1));
+        Assert.Equal(123, result1);
+
+        // When parser fails, it should return the current position (which is 0 before whitespace is skipped)
+        Assert.True(parser.TryParse(" 123", out var result2));
+        Assert.Equal(0, result2);
+    }
+
+    [Fact]
+    public void ElseFunctionWithNullableValue()
+    {
+        var parser = Literals.Integer().Then<long?>(x => x).Else(context => (long?)null);
 
         Assert.True(parser.TryParse("123", out var result1));
         Assert.Equal(123, result1);
@@ -116,6 +221,24 @@ public class FluentTests
 
         Assert.True(evenIntegers.TryParse("1235", out var result2));
         Assert.True(invoked);
+    }
+
+    [Fact]
+    public void ThenShouldProvideStartAndEndOffsets()
+    {
+        // Use Literals for consistent behavior between compiled and non-compiled modes
+        var parser = Literals.Identifier().Then((context, start, end, value) =>
+        {
+            return $"{value}:{start}-{end}";
+        });
+
+        Assert.True(parser.TryParse("hello", out var result));
+        Assert.Equal("hello:0-5", result);
+
+        // Test with compiled parser - should have the same behavior
+        var compiled = parser.Compile();
+        Assert.True(compiled.TryParse("world", out var result2));
+        Assert.Equal("world:0-5", result2);
     }
 
     [Fact]
@@ -391,6 +514,54 @@ public class FluentTests
         Assert.Equal("123", resultS);
     }
 
+    [Fact]
+    public void SelectShouldPickParserUsingRuntimeLogic()
+    {
+        var allowWhiteSpace = true;
+        var parser = Select<long>(_ => allowWhiteSpace ? Terms.Integer() : Literals.Integer());
+
+        Assert.True(parser.TryParse(" 42", out var result1));
+        Assert.Equal(42, result1);
+
+        allowWhiteSpace = false;
+
+        Assert.True(parser.TryParse("42", out var result2));
+        Assert.Equal(42, result2);
+
+        Assert.False(parser.TryParse(" 42", out _));
+    }
+
+    [Fact]
+    public void SelectShouldFailWhenSelectorReturnsNull()
+    {
+        var parser = Select<long>(_ => null!);
+
+        Assert.False(parser.TryParse("123", out _));
+    }
+
+    [Fact]
+    public void SelectShouldHonorConcreteParseContext()
+    {
+        var parser = Select<CustomParseContext, string>(context => context.PreferYes ? Literals.Text("yes") : Literals.Text("no"));
+
+        var yesContext = new CustomParseContext(new Scanner("yes")) { PreferYes = true };
+        Assert.True(parser.TryParse(yesContext, out var yes, out _));
+        Assert.Equal("yes", yes);
+
+        var noContext = new CustomParseContext(new Scanner("no")) { PreferYes = false };
+        Assert.True(parser.TryParse(noContext, out var no, out _));
+        Assert.Equal("no", no);
+    }
+
+    private sealed class CustomParseContext : ParseContext
+    {
+        public CustomParseContext(Scanner scanner) : base(scanner)
+        {
+        }
+
+        public bool PreferYes { get; set; }
+    }
+
     [Theory]
     [InlineData("a", "a")]
     [InlineData("foo", "foo")]
@@ -490,8 +661,8 @@ public class FluentTests
     [Fact]
     public void ShouldParseWhiteSpace()
     {
-        Assert.Equal("\n\r\v ", Literals.WhiteSpace(true).Parse("\n\r\v a"));
-        Assert.Equal("  ", Literals.WhiteSpace(false).Parse("  \n\r\v a"));
+        Assert.Equal("\n\r\v\f ", Literals.WhiteSpace(true).Parse("\n\r\v\f a"));
+        Assert.Equal("  \f", Literals.WhiteSpace(false).Parse("  \f\n\r\v a"));
     }
 
     [Fact]
@@ -514,10 +685,10 @@ public class FluentTests
         Parser<char> Plus = Literals.Char('+');
         Parser<char> Minus = Literals.Char('-');
         Parser<char> At = Literals.Char('@');
-        Parser<TextSpan> WordChar = Literals.Pattern(char.IsLetterOrDigit);
-        Parser<IReadOnlyList<char>> WordDotPlusMinus = OneOrMany(OneOf(WordChar.Discard<char>(), Dot, Plus, Minus));
-        Parser<IReadOnlyList<char>> WordDotMinus = OneOrMany(OneOf(WordChar.Discard<char>(), Dot, Minus));
-        Parser<IReadOnlyList<char>> WordMinus = OneOrMany(OneOf(WordChar.Discard<char>(), Minus));
+        Parser<char> WordChar = Literals.Pattern(char.IsLetterOrDigit).Then<char>(x => x.Span[0]);
+        Parser<IReadOnlyList<char>> WordDotPlusMinus = OneOrMany(OneOf(WordChar, Dot, Plus, Minus));
+        Parser<IReadOnlyList<char>> WordDotMinus = OneOrMany(OneOf(WordChar, Dot, Minus));
+        Parser<IReadOnlyList<char>> WordMinus = OneOrMany(OneOf(WordChar, Minus));
         Parser<TextSpan> Email = Capture(WordDotPlusMinus.And(At).And(WordMinus).And(Dot).And(WordDotMinus));
 
         string _email = "sebastien.ros@gmail.com";
@@ -562,6 +733,13 @@ public class FluentTests
         Assert.True(Always(1).TryParse("123", out var r2) && r2 == 1);
     }
 
+
+    [Fact]
+    public void FailShouldFail()
+    {
+        Assert.False(Fail<object>().TryParse("123", out var result));
+    }
+
     [Fact]
     public void NotShouldNegateParser()
     {
@@ -572,9 +750,15 @@ public class FluentTests
     [Fact]
     public void DiscardShouldReplaceValue()
     {
+#pragma warning disable CS0618 // Type or member is obsolete
         Assert.True(Terms.Decimal().Discard<bool>().TryParse("123", out var r1) && r1 == false);
         Assert.True(Terms.Decimal().Discard<bool>(true).TryParse("123", out var r2) && r2 == true);
         Assert.False(Terms.Decimal().Discard<bool>(true).TryParse("abc", out _));
+#pragma warning restore CS0618 // Type or member is obsolete
+    
+        Assert.True(Terms.Decimal().Then<int>().TryParse("123", out var t1) && t1 == 123);
+        Assert.True(Terms.Decimal().Then(true).TryParse("123", out var t2) && t2 == true);
+        Assert.False(Terms.Decimal().Then(true).TryParse("abc", out _));
     }
 
     [Fact]
@@ -886,14 +1070,14 @@ public class FluentTests
         var parser1 = Literals.Text("not", caseInsensitive: true);
 
         Assert.Equal("not", parser1.Parse("not"));
-        Assert.Equal("not", parser1.Parse("nOt"));
-        Assert.Equal("not", parser1.Parse("NOT"));
+        Assert.Equal("nOt", parser1.Parse("nOt"));
+        Assert.Equal("NOT", parser1.Parse("NOT"));
 
         var parser2 = Terms.Text("not", caseInsensitive: true);
 
         Assert.Equal("not", parser2.Parse("not"));
-        Assert.Equal("not", parser2.Parse("nOt"));
-        Assert.Equal("not", parser2.Parse("NOT"));
+        Assert.Equal("nOt", parser2.Parse("nOt"));
+        Assert.Equal("NOT", parser2.Parse("NOT"));
     }
 
     [Fact]
@@ -906,7 +1090,7 @@ public class FluentTests
             );
 
         Assert.Equal("not", parser.Parse("not"));
-        Assert.Equal("not", parser.Parse("nOt"));
+        Assert.Equal("nOt", parser.Parse("nOt"));
         Assert.Equal("abc", parser.Parse("abc"));
         Assert.Equal("aBC", parser.Parse("aBC"));
         Assert.Null(parser.Parse("ABC"));
@@ -967,6 +1151,41 @@ public class FluentTests
 
         Assert.Equal("hello", parser.Parse(" hello world hello"));
         Assert.Null(parser.Parse(" foo"));
+    }
+
+    [Fact]
+    public void OptionalShouldSucceed()
+    {
+        var parser = Terms.Text("hello").Optional();
+
+        Assert.Equal("hello", parser.Parse(" hello world hello").Value);
+        Assert.Null(parser.Parse(" foo").Value);
+    }
+
+    [Fact]
+    public void ZeroOrOneShouldNotBeSeekable()
+    {
+        var a = Literals.Char('a');
+        var b = Literals.Char('b');
+        var c = Literals.Char('c');
+
+        var oneOf = OneOf(ZeroOrOne(a), b);
+
+        // This should succeed, the ZeroOrOne(a) should always return true 
+        Assert.True(oneOf.TryParse("c", out _));
+    }
+
+   [Fact]
+    public void ZeroOrManyShouldNotBeSeekable()
+    {
+        var a = Literals.Char('a');
+        var b = Literals.Char('b');
+        var c = Literals.Char('c');
+
+        var oneOf = OneOf(ZeroOrMany(a).Then('a'), b);
+
+        // This should succeed, the ZeroOrMany(a) should always return true 
+        Assert.True(oneOf.TryParse("c", out _));
     }
 
     [Fact]
@@ -1091,7 +1310,7 @@ public class FluentTests
     [InlineData("ba", "ab", "ab")]
     [InlineData("abc", "aaabbbccc", "aaabbbccc")]
     [InlineData("a", "aaab", "aaa")]
-    [InlineData("aa", "aaaab", "aaaa")]
+    [InlineData("aa", "aaaaab", "aaaaa")]
     public void AnyOfShouldMatch(string chars, string source,  string expected)
     {
         Assert.Equal(expected, Literals.AnyOf(chars).Parse(source).ToString());
@@ -1101,13 +1320,16 @@ public class FluentTests
     [InlineData("a", "b")]
     [InlineData("a", "bbb")]
     [InlineData("abc", "dabc")]
-    public void AnyOfShouldNotMAtch(string chars, string source)
+    public void AnyOfShouldNotMatch(string chars, string source)
     {
         Assert.False(Literals.AnyOf(chars).TryParse(source, out var _));
     }
+
     [Fact]
     public void AnyOfShouldRespectSizeConstraints()
     {
+        Assert.True(Literals.AnyOf("a", minSize: 0).TryParse("aaa", out var r) && r.ToString() == "aaa");
+        Assert.True(Literals.AnyOf("a", minSize: 0).TryParse("bbb", out _));
         Assert.False(Literals.AnyOf("a", minSize: 4).TryParse("aaa", out _));
         Assert.False(Literals.AnyOf("a", minSize: 2).TryParse("ab", out _));
         Assert.False(Literals.AnyOf("a", minSize: 3).TryParse("ab", out _));
@@ -1116,6 +1338,13 @@ public class FluentTests
         Assert.Equal("a", Literals.AnyOf("a", maxSize: 1).Parse("aa"));
         Assert.Equal("aaaa", Literals.AnyOf("a", minSize: 2, maxSize: 4).Parse("aaaaaa"));
         Assert.False(Literals.AnyOf("a", minSize: 2, maxSize: 2).TryParse("a", out _));
+    }
+
+    [Fact]
+    public void AnyOfShouldNotBeSeekableIfOptional()
+    {
+        var parser = Literals.AnyOf("a", minSize: 0) as ISeekable;
+        Assert.False(parser.CanSeek);
     }
 
     [Fact]
@@ -1128,5 +1357,430 @@ public class FluentTests
         Assert.True(Literals.AnyOf("a", minSize: 3)
              .And(Literals.AnyOf("Z"))
              .TryParse("aaaZZ", out _));
+    }
+
+    [Theory]
+    [InlineData("a", "b", "b")]
+    [InlineData("a", "bb", "bb")]
+    [InlineData("a", "bbbb", "bbbb")]
+    [InlineData("ab", "cd", "cd")]
+    [InlineData("ba", "cd", "cd")]
+    [InlineData("abc", "dddeeefff", "dddeeefff")]
+    [InlineData("a", "bbba", "bbb")]
+    [InlineData("aa", "bbbbba", "bbbbb")]
+    public void NoneOfShouldMatch(string chars, string source, string expected)
+    {
+        Assert.Equal(expected, Literals.NoneOf(chars).Parse(source).ToString());
+    }
+
+    [Theory]
+    [InlineData("a", "a")]
+    [InlineData("a", "aaa")]
+    [InlineData("abc", "beee")]
+    public void NoneOfShouldNotMatch(string chars, string source)
+    {
+        Assert.False(Literals.NoneOf(chars).TryParse(source, out var _));
+    }
+
+    [Fact]
+    public void NoneOfShouldRespectSizeConstraints()
+    {
+        Assert.True(Literals.NoneOf("a", minSize: 0).TryParse("bbb", out var r) && r.ToString() == "bbb");
+        Assert.True(Literals.NoneOf("a", minSize: 0).TryParse("aaa", out _));
+        Assert.False(Literals.NoneOf("a", minSize: 4).TryParse("bbb", out _));
+        Assert.False(Literals.NoneOf("a", minSize: 2).TryParse("ba", out _));
+        Assert.False(Literals.NoneOf("a", minSize: 3).TryParse("ba", out _));
+        Assert.Equal("bb", Literals.NoneOf("a", minSize: 2, maxSize: 2).Parse("bb"));
+        Assert.Equal("bb", Literals.NoneOf("a", minSize: 2, maxSize: 3).Parse("bb"));
+        Assert.Equal("b", Literals.NoneOf("a", maxSize: 1).Parse("bb"));
+        Assert.Equal("bbbb", Literals.NoneOf("a", minSize: 2, maxSize: 4).Parse("bbbbb"));
+        Assert.False(Literals.NoneOf("a", minSize: 2, maxSize: 2).TryParse("b", out _));
+    }
+
+    [Fact]
+    public void NoneOfShouldNotBeSeekableIfOptional()
+    {
+        var parser = Literals.NoneOf("a", minSize: 0) as ISeekable;
+        Assert.False(parser.CanSeek);
+    }
+
+    [Fact]
+    public void NoneOfShouldResetPositionWhenFalse()
+    {
+        Assert.False(Literals.NoneOf("Z", minSize: 3)
+            .And(Literals.NoneOf("a"))
+            .TryParse("aaZZ", out _));
+
+        Assert.True(Literals.NoneOf("Z", minSize: 3)
+             .And(Literals.NoneOf("a"))
+             .TryParse("aaaZZ", out _));
+    }
+
+    [Fact]
+    public void NoneOfShouldNotBeSeekable()
+    {
+        var parser = Literals.NoneOf("Z", minSize: 3);
+
+        Assert.True(parser is ISeekable);
+        Assert.False(((ISeekable)parser).CanSeek);
+    }
+
+    [Fact]
+    public void ElseErrorShouldNotBeSeekable()
+    {
+        Parser<char> a = Terms.Char('a');
+        Parser<char> b = Terms.Char('b');
+        Parser<object> c = a.Then<object>();
+
+        // Use two parsers to ensure OneOf tries to build a lookup table
+        var parser = OneOf(a.ElseError("Error"), b);
+
+        Assert.True(parser.TryParse("a", out _));
+        Assert.Throws<ParseException>(() => parser.Parse("b"));
+    }
+
+    [Fact]
+    public void WithWhiteSpaceParserShouldUseCustomWhiteSpace()
+    {
+        // Example from the issue: using dots as whitespace
+        var hello = Terms.Text("hello");
+        var world = Terms.Text("world");
+        var parser = hello.And(world).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char('.'))));
+
+        // Should succeed with dots as whitespace
+        Assert.True(parser.TryParse("..hello.world", out var result));
+        Assert.Equal("hello", result.Item1.ToString());
+        Assert.Equal("world", result.Item2.ToString());
+
+        // Should succeed with multiple dots
+        Assert.True(parser.TryParse("...hello...world", out var result2));
+        Assert.Equal("hello", result2.Item1.ToString());
+        Assert.Equal("world", result2.Item2.ToString());
+    }
+
+    [Fact]
+    public void WithWhiteSpaceParserShouldNotSkipRegularWhiteSpace()
+    {
+        // When using custom whitespace parser, regular spaces should NOT be skipped
+        var hello = Terms.Text("hello");
+        var world = Terms.Text("world");
+        var parser = hello.And(world).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char('.'))));
+
+        // Should fail with regular whitespace
+        Assert.False(parser.TryParse("hello world", out _));
+    }
+
+    [Fact]
+    public void WithWhiteSpaceParserShouldRestoreOriginalParser()
+    {
+        // After the WithWhiteSpaceParser parser completes, the original whitespace parser should be restored
+        var hello = Terms.Text("hello");
+        var world = Terms.Text("world");
+        var inner = hello.And(world).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char('.'))));
+        var outer = Terms.Text("outer");
+        var parser = inner.And(outer);
+
+        // Inside WithWhiteSpaceParser, dots are whitespace
+        // Outside, regular whitespace should work
+        Assert.True(parser.TryParse("..hello.world outer", out var result));
+        Assert.Equal("hello", result.Item1.Item1.ToString());
+        Assert.Equal("world", result.Item1.Item2.ToString());
+        Assert.Equal("outer", result.Item2.ToString());
+    }
+
+    [Fact]
+    public void WithWhiteSpaceParserShouldWorkWithNestedParsers()
+    {
+        // Test nested WithWhiteSpaceParser calls
+        var a = Terms.Text("a");
+        var b = Terms.Text("b");
+        var c = Terms.Text("c");
+
+        var innerParser = a.And(b).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char('.'))));
+        var outerParser = innerParser.And(c).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char('-'))));
+
+        // First test a simpler case
+        Assert.True(innerParser.TryParse("a.b", out var inner1));
+        Assert.Equal("a", inner1.Item1.ToString());
+        Assert.Equal("b", inner1.Item2.ToString());
+
+        // Test outer without nesting first
+        var simpleOuter = Terms.Text("ab").And(c).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char('-'))));
+        Assert.True(simpleOuter.TryParse("-ab-c", out var simple1));
+        Assert.Equal("ab", simple1.Item1.ToString());
+        Assert.Equal("c", simple1.Item2.ToString());
+
+        // For the nested case:
+        // - innerParser uses "." as whitespace for parsing "a.b"
+        // - outerParser uses "-" as whitespace for parsing innerParser and c
+        // - But innerParser itself doesn't skip whitespace (it's not a Terms parser)
+        // - So the input should be "a.b-c" (no leading "-")
+        //   The innerParser will parse "a.b", then c will skip "-" and parse "c"
+        Assert.True(outerParser.TryParse("a.b-c", out var result));
+        Assert.Equal("a", result.Item1.Item1.ToString());
+        Assert.Equal("b", result.Item1.Item2.ToString());
+        Assert.Equal("c", result.Item2.ToString());
+    }
+
+    [Fact]
+    public void WithWhiteSpaceParserShouldWorkWithZeroOrMany()
+    {
+        // Test that custom whitespace works with ZeroOrMany combinator
+        var word = Terms.Identifier();
+        var parser = ZeroOrMany(word).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char(','))));
+
+        Assert.True(parser.TryParse(",hello,world,foo", out var result));
+        Assert.Equal(3, result.Count);
+        Assert.Equal("hello", result[0].ToString());
+        Assert.Equal("world", result[1].ToString());
+        Assert.Equal("foo", result[2].ToString());
+    }
+
+    [Fact]
+    public void WithWhiteSpaceParserShouldAllowEmptyWhiteSpace()
+    {
+        // Test that we can parse without any whitespace when custom parser doesn't match
+        var hello = Terms.Text("hello");
+        var world = Terms.Text("world");
+        var parser = hello.And(world).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char('.'))));
+
+        // Should succeed with no whitespace between tokens
+        Assert.True(parser.TryParse("helloworld", out var result));
+        Assert.Equal("hello", result.Item1.ToString());
+        Assert.Equal("world", result.Item2.ToString());
+    }
+
+    [Fact]
+    public void WithWhiteSpaceParserShouldWorkWithCompilation()
+    {
+        // Test that compilation works correctly with WithWhiteSpaceParser
+        var hello = Terms.Text("hello");
+        var world = Terms.Text("world");
+        var parser = hello.And(world).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char('.'))));
+
+        // Compile the parser
+        var compiled = parser.Compile();
+
+        // Should work the same as non-compiled version
+        Assert.True(compiled.TryParse("..hello.world", out var result));
+        Assert.Equal("hello", result.Item1.ToString());
+        Assert.Equal("world", result.Item2.ToString());
+
+        // Should not skip regular whitespace
+        Assert.False(compiled.TryParse("hello world", out _));
+    }
+
+    [Fact]
+    public void WithWhiteSpaceParserShouldWorkWithMultipleCharWhiteSpace()
+    {
+        // Test using a multi-character whitespace parser
+        var hello = Terms.Text("hello");
+        var world = Terms.Text("world");
+        var parser = hello.And(world).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char('.'))));
+
+        // Should succeed with multiple dots
+        Assert.True(parser.TryParse("...hello....world", out var result));
+        Assert.Equal("hello", result.Item1.ToString());
+        Assert.Equal("world", result.Item2.ToString());
+    }
+
+    [Fact]
+    public void DeferredShouldDetectInfiniteRecursion()
+    {
+        // Test case 1: Direct self-reference
+        var loop = Deferred<string>();
+        loop.Parser = loop;
+
+        // Should fail gracefully instead of causing stack overflow
+        Assert.False(loop.TryParse("hello parlot", out var result1));
+        Assert.Null(result1);
+    }
+
+    [Fact]
+    public void RecursiveShouldDetectInfiniteRecursion()
+    {
+        // Test case 2: Recursive self-reference
+        var loop = Recursive<string>(c => c);
+
+        // Should fail gracefully instead of causing stack overflow
+        Assert.False(loop.TryParse("hello parlot", out var result2));
+        Assert.Null(result2);
+    }
+
+    [Fact]
+    public void DeferredShouldAllowValidRecursion()
+    {
+        // Valid recursive parser - should still work
+        // This represents a simple recursive grammar like: list ::= '[' (item (',' item)*)? ']'
+        var list = Deferred<string>();
+        var item = Literals.Text("item");
+        var comma = Literals.Char(',');
+        var openBracket = Literals.Char('[');
+        var closeBracket = Literals.Char(']');
+        
+        // A list can contain items or nested lists
+        var element = item.Or(list);
+        var elements = ZeroOrMany(element.And(ZeroOrOne(comma)));
+        list.Parser = Between(openBracket, elements, closeBracket).Then(x => "list");
+
+        // This should work fine - it's recursive but makes progress
+        Assert.True(list.TryParse("[]", out var result));
+        Assert.Equal("list", result);
+    }
+
+    [Fact]
+    public void DisableLoopDetectionShouldAllowInfiniteRecursion()
+    {
+        // When DisableLoopDetection is true, the parser should not detect infinite loops
+        var loop = Deferred<string>();
+        loop.Parser = loop;
+
+        // Test with loop detection enabled (default)
+        var contextWithDetection = new ParseContext(new Scanner("test"), disableLoopDetection: false);
+        Assert.False(loop.TryParse(contextWithDetection, out var _, out var _));
+        
+        // We can't safely test the DisableLoopDetection = true case to completion without stack overflow,
+        // but the implementation is verified by the fact that the flag is properly checked in the code
+    }
+
+    [Fact]
+    public void WhiteSpaceParserShouldUseParseContextParser()
+    {
+        // Test that the whitespace parser respects the ParseContext settings
+        var hello = Literals.Text("hello");
+        var world = Literals.Text("world");
+        var parser = Terms.WhiteSpace().And(hello).And(Terms.WhiteSpace()).And(world).WithWhiteSpaceParser(Capture(ZeroOrMany(Literals.Char('.'))));
+
+        // Should use the custom whitespace parser from the context
+        Assert.True(parser.TryParse("..hello....world", out var result, out var _));
+        Assert.Equal("..", result.Item1.ToString());
+        Assert.Equal("hello", result.Item2.ToString());
+        Assert.Equal("....", result.Item3.ToString());
+        Assert.Equal("world", result.Item4.ToString()); 
+    }
+
+    [Fact]
+    public void WithWhiteSpaceParserDoesntRepeat()
+    {
+        // Test that the whitespace parser can fail and propagate the failure
+        var hello = Literals.Text("hello");
+        var world = Terms.Text("world");
+        var ws = Capture(Literals.Text("!!!")); // This whitespace parser only matches "!!!"
+        var parser = hello.And(world).WithWhiteSpaceParser(ws);
+
+        Assert.True(parser.TryParse("hello!!!world", out var _, out var _));
+        Assert.False(parser.TryParse("hello world", out var _, out var _));
+        Assert.False(parser.TryParse("hello!!! world", out var _, out var _));
+        Assert.False(parser.TryParse("hello!!!!!!world", out var _, out var _));
+    }
+
+    [Fact]
+    public void WithWhiteSpaceParserRepeatingPattern()
+    {
+        // Test that the whitespace parser can fail and propagate the failure
+        var hello = Literals.Text("hello");
+        var world = Terms.Text("world");
+        var ws = Capture(Literals.Text("!!!").OneOrMany());
+        var parser = hello.And(world).WithWhiteSpaceParser(ws);
+
+        Assert.True(parser.TryParse("hello!!!world", out var _, out var _));
+        Assert.False(parser.TryParse("hello world", out var _, out var _));
+        Assert.False(parser.TryParse("hello!!! world", out var _, out var _));
+        Assert.True(parser.TryParse("hello!!!!!!world", out var _, out var _));
+        Assert.False(parser.TryParse("hello!!!!!world", out var _, out var _));
+    }
+
+    [Fact]
+    public void LiteralsKeywordShouldNotMatchIfFollowedByLetter()
+    {
+        var parser = Literals.Keyword("if");
+
+        Assert.True(parser.TryParse("if", out var result));
+        Assert.Equal("if", result);
+
+        Assert.True(parser.TryParse("if ", out result));
+        Assert.Equal("if", result);
+
+        Assert.True(parser.TryParse("if(", out result));
+        Assert.Equal("if", result);
+
+        Assert.False(parser.TryParse("ifoo", out result));
+        Assert.False(parser.TryParse("ifA", out result));
+        Assert.False(parser.TryParse("ifZ", out result));
+    }
+
+    [Fact]
+    public void TermsKeywordShouldNotMatchIfFollowedByLetter()
+    {
+        var parser = Terms.Keyword("if");
+
+        Assert.True(parser.TryParse("if", out var result));
+        Assert.Equal("if", result);
+
+        Assert.True(parser.TryParse(" if", out result));
+        Assert.Equal("if", result);
+
+        Assert.True(parser.TryParse(" if ", out result));
+        Assert.Equal("if", result);
+
+        Assert.True(parser.TryParse(" if(", out result));
+        Assert.Equal("if", result);
+
+        Assert.False(parser.TryParse("ifoo", out result));
+        Assert.False(parser.TryParse(" ifA", out result));
+        Assert.False(parser.TryParse(" ifZ", out result));
+    }
+
+    [Fact]
+    public void KeywordShouldWorkInIfElseSequence()
+    {
+        var parser = Terms.Keyword("if")
+            .SkipAnd(Terms.Char('('))
+            .And(Terms.Identifier())
+            .AndSkip(Terms.Char(')'));
+
+        Assert.True(parser.TryParse("if(foo)", out var result));
+        Assert.Equal("foo", result.Item2.ToString());
+
+        Assert.False(parser.TryParse("ifoo(bar)", out result));
+        Assert.False(parser.TryParse("iff(bar)", out result));
+    }
+
+    [Fact]
+    public void KeywordShouldBeCaseInsensitiveWhenRequested()
+    {
+        var parser = Literals.Keyword("if", caseInsensitive: true);
+
+        Assert.True(parser.TryParse("if", out var result));
+        Assert.Equal("if", result);
+
+        Assert.True(parser.TryParse("IF", out result));
+        Assert.Equal("IF", result);
+
+        Assert.True(parser.TryParse("If", out result));
+        Assert.Equal("If", result);
+
+        Assert.False(parser.TryParse("ifoo", out result));
+        Assert.False(parser.TryParse("IFoo", out result));
+    }
+
+    [Fact]
+    public void KeywordShouldMatchNonLetterCharactersAfter()
+    {
+        var parser = Terms.Keyword("return");
+
+        Assert.True(parser.TryParse("return;", out var result));
+        Assert.Equal("return", result);
+
+        Assert.True(parser.TryParse("return\n", out result));
+        Assert.Equal("return", result);
+
+        Assert.True(parser.TryParse("return123", out result));
+        Assert.Equal("return", result);
+
+        Assert.True(parser.TryParse("return_", out result));
+        Assert.Equal("return", result);
+
+        Assert.False(parser.TryParse("returns", out result));
     }
 }

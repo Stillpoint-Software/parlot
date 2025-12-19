@@ -39,22 +39,20 @@ public class Scanner
             return false;
         }
 
+        SkipRemainingWhiteSpaceOrNewLine();
+        return true;
+    }
+
+    private void SkipRemainingWhiteSpaceOrNewLine()
+    {
         var span = Cursor.Span;
         var length = span.Length;
 
-        for (var i = 1; i < length; i++)
-        {
-            var c = span[i];
+        var i = 0;
 
-            if (!Character.IsWhiteSpaceOrNewLine(c))
-            {
-                Cursor.Advance(i);
-                return true;
-            }
-        }
+        while (++i < length && Character.IsWhiteSpaceOrNewLine(span[i])) ;
 
-        Cursor.AdvanceNoNewLines(span.Length);
-        return true;
+        Cursor.Advance(i);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -64,34 +62,30 @@ public class Scanner
         {
             return false;
         }
-
+        
+        // Splitting such that not all code is inlined
+        SkipRemainingWhiteSpace();
+        return true;
+    }
+    
+    private void SkipRemainingWhiteSpace()
+    {
         var span = Cursor.Span;
         var length = span.Length;
 
-        for (var i = 1; i < length; i++)
-        {
-            var c = span[i];
+        var i = 0;
 
-            if (!Character.IsWhiteSpace(c))
-            {
-                if (i > 0)
-                {
-                    Cursor.AdvanceNoNewLines(i);
-                    return true;
-                }
+        while (++i < length && Character.IsWhiteSpace(span[i])) ;
 
-                return false;
-            }
-        }
-
-        Cursor.AdvanceNoNewLines(span.Length);
-        return true;
+        Cursor.AdvanceNoNewLines(i);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [Obsolete("Not optimized")]
     public bool ReadFirstThenOthers(Func<char, bool> first, Func<char, bool> other)
         => ReadFirstThenOthers(first, other, out _);
 
+    [Obsolete("Not optimized")]
     public bool ReadFirstThenOthers(Func<char, bool> first, Func<char, bool> other, out ReadOnlySpan<char> result)
     {
         if (!first(Cursor.Current))
@@ -114,8 +108,10 @@ public class Scanner
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [Obsolete("Should not be part of the Scanner")]
     public bool ReadIdentifier() => ReadIdentifier(out _);
 
+    [Obsolete("Should not be part of the Scanner")]
     public bool ReadIdentifier(out ReadOnlySpan<char> result)
     {
         // perf: using Character.IsIdentifierStart instead of x => Character.IsIdentifierStart(x) induces some allocations
@@ -144,6 +140,8 @@ public class Scanner
 
     public bool ReadDecimal(bool allowLeadingSign, bool allowDecimalSeparator, bool allowGroupSeparator, bool allowExponent, out ReadOnlySpan<char> number, char decimalSeparator = '.', char groupSeparator = ',')
     {
+        // The buffer is read while the value is a valid decimal number. For instance `123,a` will return `123`.
+
         var start = Cursor.Position;
 
         if (allowLeadingSign)
@@ -157,7 +155,6 @@ public class Scanner
         if (!ReadInteger(out number))
         {
             // If there is no number, check if the decimal separator is allowed and present, otherwise fail
-
             if (!allowDecimalSeparator || Cursor.Current != decimalSeparator)
             {
                 Cursor.ResetPosition(start);
@@ -168,6 +165,8 @@ public class Scanner
         // Number can be empty if we have a decimal separator directly, in this case don't expect group separators
         if (!number.IsEmpty && allowGroupSeparator && Cursor.Current == groupSeparator)
         {
+            var beforeGroupPosition = Cursor.Position;
+
             // Group separators can be repeated as many times
             while (true)
             {
@@ -177,20 +176,41 @@ public class Scanner
                 }
                 else if (!ReadInteger())
                 {
+                    // it was not a group separator so go back where the symbol was and stop
+                    Cursor.ResetPosition(beforeGroupPosition);
                     break;
+                }
+                else
+                {
+                    beforeGroupPosition = Cursor.Position;
                 }
             }
         }
 
-        if (allowDecimalSeparator)
-        {
-            if (Cursor.Current == decimalSeparator)
-            {
-                Cursor.AdvanceNoNewLines(1);
+        var beforeDecimalSeparator = Cursor.Position;
 
-                ReadInteger(out number);
+        if (allowDecimalSeparator && Cursor.Current == decimalSeparator)
+        {
+            Cursor.AdvanceNoNewLines(1);
+
+            var numberIsEmpty = number.IsEmpty;
+
+            if (!ReadInteger(out number))
+            {
+                // A decimal separator must be followed by a number if there is no integral part, e.g. `[NaN].[NaN]`
+                if (numberIsEmpty)
+                {
+                    Cursor.ResetPosition(beforeDecimalSeparator);
+
+                    return false;
+                }
+
+                number = Cursor.Buffer.AsSpan(start.Offset, Cursor.Offset - start.Offset);
+                return true;
             }
         }
+
+        var beforeExponent = Cursor.Position;
 
         if (allowExponent && (Cursor.Current is 'e' or 'E'))
         {
@@ -201,11 +221,12 @@ public class Scanner
                 Cursor.AdvanceNoNewLines(1);
             }
 
-            // The exponent must be followed by a number, without a group separator
+            // The exponent must be followed by a number, without a group separator, otherwise backtrack to before the exponent
             if (!ReadInteger(out _))
             {
-                Cursor.ResetPosition(start);
-                return false;
+                Cursor.ResetPosition(beforeExponent);
+                number = Cursor.Buffer.AsSpan(start.Offset, Cursor.Offset - start.Offset);
+                return true;
             }
         }
 
@@ -332,11 +353,12 @@ public class Scanner
     /// <summary>
     /// Reads the specified text.
     /// </summary>
+    [Obsolete("Prefer bool ReadChar(char)")]
     public bool ReadChar(char c, out ReadOnlySpan<char> result)
     {
         if (!Cursor.Match(c))
         {
-            result = [];
+            result = default;
             return false;
         }
 
@@ -435,7 +457,7 @@ public class Scanner
     /// Reads the specific expected chars.
     /// </summary>
     /// <remarks>
-    /// This overload uses <see cref="SearchValues"/> as this shouldn't be created on every call. The actual implementation of 
+    /// This overload uses <see cref="SearchValues"/> as this shouldn't be created on every call. The actual implementation of
     /// <see cref="SearchValues"/> is chosen based on the constituents of the list. The caller should thus reuse the instance.
     /// </remarks>
     public bool ReadAnyOf(SearchValues<char> values, out ReadOnlySpan<char> result)

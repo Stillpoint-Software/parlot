@@ -1,12 +1,27 @@
 using Parlot.Rewriting;
 using System;
+using System.Globalization;
 using System.Linq;
 
 namespace Parlot.Fluent;
 
-public abstract partial class Parser<T>
+public abstract partial class Parser<T> : IParser<T>
 {
     public abstract bool Parse(ParseContext context, ref ParseResult<T> result);
+
+    /// <summary>
+    /// Attempts to parse the input and returns whether the parse was successful.
+    /// This is the covariant version of Parse for use with the IParser&lt;out T&gt; interface.
+    /// </summary>
+    bool IParser<T>.Parse(ParseContext context, out int start, out int end, out object? value)
+    {
+        var result = new ParseResult<T>();
+        var success = Parse(context, ref result);
+        start = result.Start;
+        end = result.End;
+        value = result.Value;
+        return success;
+    }
 
     /// <summary>
     /// Builds a parser that converts the previous result when it succeeds.
@@ -19,9 +34,52 @@ public abstract partial class Parser<T>
     public Parser<U> Then<U>(Func<ParseContext, T, U> conversion) => new Then<T, U>(this, conversion);
 
     /// <summary>
+    /// Builds a parser that converts the previous result, and can use the <see cref="ParseContext"/> and the start and end offsets.
+    /// </summary>
+    public Parser<U> Then<U>(Func<ParseContext, int, int, T, U> conversion) => new Then<T, U>(this, conversion);
+
+    /// <summary>
     /// Builds a parser that converts the previous result.
     /// </summary>
     public Parser<U> Then<U>(U value) => new Then<T, U>(this, value);
+
+    /// <summary>
+    /// Builds a parser that discards the previous result and returns the default value of type U.
+    /// For types that implement IConvertible, attempts type conversion.
+    /// </summary>
+    public Parser<U?> Then<U>()
+    {
+        // Check if U implements IConvertible at construction time for performance
+        var targetImplementsIConvertible = typeof(IConvertible).IsAssignableFrom(typeof(U));
+        
+        if (targetImplementsIConvertible)
+        {
+            return new Then<T, U?>(this, x =>
+            {
+                // If both T and U are IConvertible, try to convert
+                if (x is IConvertible)
+                {
+                    try
+                    {
+                        return (U?)Convert.ChangeType(x, typeof(U), CultureInfo.CurrentCulture);
+                    }
+                    catch
+                    {
+                        // Fall back to default if conversion fails
+                        return default(U);
+                    }
+                }
+                
+                // For non-convertible types, return default
+                return default(U);
+            });
+        }
+        else
+        {
+            // For types that don't implement IConvertible, just return default
+            return new Then<T, U?>(this, default(U));
+        }
+    }
 
     /// <summary>
     /// Builds a parser that converts the previous result when it succeeds or returns a default value if it fails.
@@ -74,6 +132,16 @@ public abstract partial class Parser<T>
     public Parser<T> When(Func<ParseContext, T, bool> predicate) => new When<T>(this, predicate);
 
     /// <summary>
+    /// Builds a parser that ensures the specified parser matches at the current position without consuming input (positive lookahead).
+    /// </summary>
+    public Parser<T> WhenFollowedBy<U>(Parser<U> lookahead) => new WhenFollowedBy<T>(this, lookahead.Then<object>(_ => new object()));
+
+    /// <summary>
+    /// Builds a parser that ensures the specified parser does NOT match at the current position without consuming input (negative lookahead).
+    /// </summary>
+    public Parser<T> WhenNotFollowedBy<U>(Parser<U> lookahead) => new WhenNotFollowedBy<T>(this, lookahead.Then<object>(_ => new object()));
+
+    /// <summary>
     /// Builds a parser what returns another one based on the previous result.
     /// </summary>
     public Parser<U> Switch<U>(Func<ParseContext, T, Parser<U>> action) => new Switch<T, U>(this, action);
@@ -86,17 +154,24 @@ public abstract partial class Parser<T>
     /// <summary>
     /// Builds a parser that discards the previous result and replaces it by the specified type or value.
     /// </summary>
+    [Obsolete("Use Then<U>() instead.")]
     public Parser<U?> Discard<U>() => new Discard<T, U?>(this, default);
 
     /// <summary>
     /// Builds a parser that discards the previous result and replaces it by the specified type or value.
     /// </summary>
+    [Obsolete("Use Then<U>(value) instead.")]
     public Parser<U> Discard<U>(U value) => new Discard<T, U>(this, value);
 
     /// <summary>
     /// Builds a parser that returns a default value if the previous parser fails.
     /// </summary>
     public Parser<T> Else(T value) => new Else<T>(this, value);
+
+    /// <summary>
+    /// Builds a parser that returns a default value computed by a function if the previous parser fails.
+    /// </summary>
+    public Parser<T> Else(Func<ParseContext, T> func) => new Else<T>(this, func);
 
     /// <summary>
     /// Builds a parser that lists all possible matches to improve performance.

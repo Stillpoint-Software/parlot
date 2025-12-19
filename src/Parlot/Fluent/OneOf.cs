@@ -57,9 +57,6 @@ public sealed class OneOf<T> : Parser<T>, ISeekable /*, ICompilable*/
             {
                 if (parser is ISeekable seekable && seekable.CanSeek)
                 {
-                    // If the parser is a Seekable<T> skip it and add directly the concrete parser
-                    var decoratedParser = (parser as Seekable<T>)?.Parser ?? parser;
-
                     foreach (var c in seekable.ExpectedChars)
                     {
                         IReadOnlyList<Parser<T>> subParsers = parser is OneOf<T> oneof ? oneof._map?[c] ?? [parser] : [parser!];
@@ -166,6 +163,7 @@ public sealed class OneOf<T> : Parser<T>, ISeekable /*, ICompilable*/
 
         var start = context.Scanner.Cursor.Position;
 
+        // If all sub-parsers skip whitespaces, do it once here
         if (SkipWhitespace)
         {
             context.SkipWhiteSpace();
@@ -173,6 +171,7 @@ public sealed class OneOf<T> : Parser<T>, ISeekable /*, ICompilable*/
 
         if (_map != null)
         {
+            // Each lookup entry also contains the non-seekable parsers
             var seekableParsers = _map[cursor.Current] ?? _otherParsers;
 
             if (seekableParsers != null)

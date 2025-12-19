@@ -1,4 +1,4 @@
-﻿using Xunit;
+using Xunit;
 
 namespace Parlot.Tests;
 
@@ -19,6 +19,16 @@ public class CharacterTests
     public void ShouldDecodeString(string text, string expected)
     {
         Assert.Equal(expected, Character.DecodeString(new TextSpan(text)).ToString());
+        Assert.Equal(expected, Character.DecodeString(text).ToString());
+    }
+
+    [Fact]
+    public void ShouldDecodeStringWithOffset()
+    {
+        Assert.Equal(" \0hello ", Character.DecodeString("AAAA \\0hello BBBB", 4, 9).ToString());
+        Assert.Equal("AAAA \0hello ", Character.DecodeString("AAAA \\0hello BBBB", 0, 13).ToString());
+        Assert.Equal(" \0hello BBBB", Character.DecodeString("AAAA \\0hello BBBB", 4, 13).ToString());
+        Assert.Equal("AAAA \0hello BBBB", Character.DecodeString("AAAA \\0hello BBBB", 0, 17).ToString());
     }
 
     [Fact]
@@ -32,6 +42,7 @@ public class CharacterTests
     [InlineData('\x09', true)]
     [InlineData('\x20', true)]
     [InlineData('\xa0', true)]
+    [InlineData('\f', true)]
     [InlineData('\v', false)]
     [InlineData('\n', false)]
     [InlineData('\r', false)]
@@ -42,9 +53,10 @@ public class CharacterTests
     }
 
     [Theory]
-    [InlineData('\x09', true)]
+    [InlineData('\t', true)]
     [InlineData('\x20', true)]
     [InlineData('\xa0', true)]
+    [InlineData('\f', true)]
     [InlineData('\v', true)]
     [InlineData('\n', true)]
     [InlineData('\r', true)]

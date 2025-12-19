@@ -1,5 +1,5 @@
 using Parlot.Compilation;
-using Parlot.Rewriting;
+using System;
 using System.Linq.Expressions;
 
 namespace Parlot.Fluent;
@@ -7,28 +7,22 @@ namespace Parlot.Fluent;
 /// <summary>
 /// Returns a default value if the previous parser failed.
 /// </summary>
-public sealed class Else<T> : Parser<T>, ICompilable, ISeekable
+public sealed class Else<T> : Parser<T>, ICompilable
 {
     private readonly Parser<T> _parser;
-    private readonly T _value;
-
-    public bool CanSeek { get; }
-
-    public char[] ExpectedChars { get; } = [];
-
-    public bool SkipWhitespace { get; }
+    private readonly T? _value;
+    private readonly Func<ParseContext, T>? _func;
 
     public Else(Parser<T> parser, T value)
     {
-        _parser = parser;
+        _parser = parser ?? throw new ArgumentNullException(nameof(parser));
         _value = value;
+    }
 
-        if (_parser is ISeekable seekable)
-        {
-            CanSeek = seekable.CanSeek;
-            ExpectedChars = seekable.ExpectedChars;
-            SkipWhitespace = seekable.SkipWhitespace;
-        }
+    public Else(Parser<T> parser, Func<ParseContext, T> func)
+    {
+        _parser = parser ?? throw new ArgumentNullException(nameof(parser));
+        _func = func ?? throw new ArgumentNullException(nameof(func));
     }
 
     public override bool Parse(ParseContext context, ref ParseResult<T> result)
@@ -37,7 +31,15 @@ public sealed class Else<T> : Parser<T>, ICompilable, ISeekable
 
         if (!_parser.Parse(context, ref result))
         {
-            result.Set(result.Start, result.End, _value);
+            if (_func != null)
+            {
+                result.Set(result.Start, result.End, _func(context));
+            }
+            else
+            {
+                // _value can't be null if _func is null
+                result.Set(result.Start, result.End, _value!);
+            }
         }
 
         context.ExitParser(this);
@@ -60,8 +62,23 @@ public sealed class Else<T> : Parser<T>, ICompilable, ISeekable
         // }
         // else
         // {
-        //   value = defaultValue
+        //   value = _func != null ? _func(context) : _value
         // }
+
+        Expression elseExpression;
+        if (_func != null)
+        {
+            var invokeFuncExpression = Expression.Invoke(Expression.Constant(_func), [context.ParseContext]);
+            elseExpression = context.DiscardResult
+                ? invokeFuncExpression
+                : Expression.Assign(result.Value, invokeFuncExpression);
+        }
+        else
+        {
+            elseExpression = context.DiscardResult
+                ? Expression.Empty()
+                : Expression.Assign(result.Value, Expression.Constant(_value, typeof(T)));
+        }
 
         result.Body.Add(
             Expression.Block(
@@ -72,7 +89,7 @@ public sealed class Else<T> : Parser<T>, ICompilable, ISeekable
                 : Expression.IfThenElse(
                     parserCompileResult.Success,
                     Expression.Assign(result.Value, parserCompileResult.Value),
-                    Expression.Assign(result.Value, Expression.Constant(_value, typeof(T)))
+                    elseExpression
                 )
             )
         );

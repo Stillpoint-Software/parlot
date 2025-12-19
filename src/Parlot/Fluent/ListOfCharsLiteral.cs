@@ -9,15 +9,16 @@ internal sealed class ListOfChars : Parser<TextSpan>, ISeekable
     private readonly CharMap<object> _map = new();
     private readonly int _minSize;
     private readonly int _maxSize;
+    private readonly bool _negate;
     private readonly bool _hasNewLine;
 
-    public bool CanSeek { get; } = true;
+    public bool CanSeek { get; }
 
-    public char[] ExpectedChars { get; }
+    public char[] ExpectedChars { get; } = [];
 
     public bool SkipWhitespace { get; }
 
-    public ListOfChars(string values, int minSize = 1, int maxSize = 0)
+    public ListOfChars(ReadOnlySpan<char> values, int minSize = 1, int maxSize = 0, bool negate = false)
     {
         foreach (var c in values)
         {
@@ -29,9 +30,15 @@ internal sealed class ListOfChars : Parser<TextSpan>, ISeekable
             }
         }
 
-        ExpectedChars = values.ToCharArray();
+        if (_minSize > 0 && !_negate)
+        {
+            ExpectedChars = values.ToString().ToCharArray();
+            CanSeek = true;
+        }
+
         _minSize = minSize;
         _maxSize = maxSize;
+        _negate = negate;
     }
 
     public override bool Parse(ParseContext context, ref ParseResult<TextSpan> result)
@@ -47,7 +54,7 @@ internal sealed class ListOfChars : Parser<TextSpan>, ISeekable
 
         for (var i = 0; i < maxLength; i++)
         {
-            if (_map[span[i]] == null)
+            if (_map[span[i]] == null != _negate)
             {
                 break;
             }

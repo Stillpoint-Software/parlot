@@ -1,6 +1,7 @@
 using Parlot.Fluent;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using Xunit;
 using static Parlot.Fluent.Parsers;
@@ -18,6 +19,17 @@ public class CompileTests
 
         Assert.NotNull(result);
         Assert.Equal("hello", result);
+    }
+
+    [Fact]
+    public void ShouldReturnParsedTextNotRequestedTextForCaseInsensitiveMatch()
+    {
+        var parser = Terms.Text("hello", caseInsensitive: true).Compile();
+
+        var result = parser.Parse(" HELLO world");
+
+        Assert.NotNull(result);
+        Assert.Equal("HELLO", result);
     }
 
     [Fact]
@@ -71,6 +83,7 @@ public class CompileTests
     }
 
     [Fact]
+<<<<<<<
     public void ShouldCompileCustomStringLiterals()
     {
         var parser = new StringLiteral('|').Compile();
@@ -91,6 +104,45 @@ public class CompileTests
     }
 
     [Fact]
+=======
+    public void ShouldCompileCustomStringLiterals()
+    {
+        var parser = new StringLiteral('|').Compile();
+
+        var result = parser.Parse("|hello world|");
+
+        Assert.Equal("hello world", result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ShouldParseStringLiterals(bool compile)
+    {
+        var parser = Literals.String();
+
+        if (compile)
+        {
+            parser = parser.Compile();
+        }
+
+        var result = parser.Parse("\"ab\\nc\"");
+
+        Assert.Equal("ab\nc", result);
+    }
+
+    [Fact]
+    public void ShouldCompileCustomBacktickStringLiterals()
+    {
+        var parser = new StringLiteral(StringLiteralQuotes.Backtick).Compile();
+
+        var result = parser.Parse("`hello world`");
+
+        Assert.Equal("hello world", result);
+    }
+
+    [Fact]
+>>>>>>>
     public void ShouldCompileOrs()
     {
         var parser = Terms.Text("hello").Or(Terms.Text("world")).Compile();
@@ -223,6 +275,15 @@ public class CompileTests
     }
 
     [Fact]
+    public void OptionalShouldSucceed()
+    {
+        var parser = Terms.Text("hello").Optional().Compile();
+
+        Assert.Equal("hello", parser.Parse(" hello world hello").Value);
+        Assert.Null(parser.Parse(" foo").Value);
+    }
+
+    [Fact]
     public void ShouldZeroOrOneWithDefault()
     {
         var parser = ZeroOrOne(Terms.Text("hello"), "world").Compile();
@@ -287,10 +348,10 @@ public class CompileTests
         Parser<char> Plus = Literals.Char('+');
         Parser<char> Minus = Literals.Char('-');
         Parser<char> At = Literals.Char('@');
-        Parser<TextSpan> WordChar = Literals.Pattern(char.IsLetterOrDigit);
-        Parser<IReadOnlyList<char>> WordDotPlusMinus = OneOrMany(OneOf(WordChar.Then(x => 'w'), Dot, Plus, Minus));
-        Parser<IReadOnlyList<char>> WordDotMinus = OneOrMany(OneOf(WordChar.Then(x => 'w'), Dot, Minus));
-        Parser<IReadOnlyList<char>> WordMinus = OneOrMany(OneOf(WordChar.Then(x => 'w'), Minus));
+        Parser<char> WordChar = Literals.Pattern(char.IsLetterOrDigit).Then<char>(x => x.Span[0]);
+        Parser<IReadOnlyList<char>> WordDotPlusMinus = OneOrMany(OneOf(WordChar, Dot, Plus, Minus));
+        Parser<IReadOnlyList<char>> WordDotMinus = OneOrMany(OneOf(WordChar, Dot, Minus));
+        Parser<IReadOnlyList<char>> WordMinus = OneOrMany(OneOf(WordChar, Minus));
         Parser<TextSpan> Email = Capture(WordDotPlusMinus.And(At).And(WordMinus).And(Dot).And(WordDotMinus));
 
         string _email = "sebastien.ros@gmail.com";
@@ -335,6 +396,15 @@ public class CompileTests
             context.ExitParser(this);
             return false;
         }
+    }
+
+    private sealed class CustomCompileParseContext : ParseContext
+    {
+        public CustomCompileParseContext(Scanner scanner) : base(scanner)
+        {
+        }
+
+        public bool PreferYes { get; set; }
     }
 
     [Fact]
@@ -403,9 +473,15 @@ public class CompileTests
     [Fact]
     public void ShouldCompileDiscard()
     {
+#pragma warning disable CS0618 // Type or member is obsolete
         Assert.True(Terms.Decimal().Discard<bool>().Compile().TryParse("123", out var r1) && r1 == false);
         Assert.True(Terms.Decimal().Discard<bool>(true).Compile().TryParse("123", out var r2) && r2 == true);
         Assert.False(Terms.Decimal().Discard<bool>(true).Compile().TryParse("abc", out _));
+#pragma warning restore CS0618 // Type or member is obsolete
+
+        Assert.True(Terms.Decimal().Then<int>().Compile().TryParse("123", out var t1) && t1 == 123);
+        Assert.True(Terms.Decimal().Then(true).Compile().TryParse("123", out var t2) && t2 == true);
+        Assert.False(Terms.Decimal().Then(true).Compile().TryParse("abc", out _));
     }
 
     [Fact]
@@ -417,8 +493,8 @@ public class CompileTests
     [Fact]
     public void ShouldCompileWhiteSpace()
     {
-        Assert.Equal("\n\r\v ", Literals.WhiteSpace(true).Compile().Parse("\n\r\v a"));
-        Assert.Equal("  ", Literals.WhiteSpace(false).Compile().Parse("  \n\r\v a"));
+        Assert.Equal("\n\r\v\f ", Literals.WhiteSpace(true).Compile().Parse("\n\r\v\f a"));
+        Assert.Equal("  ", Literals.WhiteSpace(false).Compile().Parse("  \n\r\v\f a"));
     }
 
     [Theory]
@@ -483,8 +559,10 @@ public class CompileTests
     {
         bool invoked = false;
 
+#pragma warning disable CS0618 // Type or member is obsolete
         var evenState = If(predicate: (context, x) => x % 2 == 0, state: 0, parser: Literals.Integer().Then(x => invoked = true)).Compile();
         var oddState = If(predicate: (context, x) => x % 2 == 0, state: 1, parser: Literals.Integer().Then(x => invoked = true)).Compile();
+#pragma warning restore CS0618 // Type or member is obsolete
 
         Assert.False(oddState.TryParse("1234", out var result1));
         Assert.False(invoked);
@@ -560,6 +638,45 @@ public class CompileTests
 
         Assert.True(parser.TryParse("s:'123'", out var resultS));
         Assert.Equal("123", ((TextSpan)resultS).ToString());
+    }
+
+    [Fact]
+    public void SelectShouldCompilePickParserUsingRuntimeLogic()
+    {
+        var allowWhiteSpace = true;
+        var parser = Select<long>(_ => allowWhiteSpace ? Terms.Integer() : Literals.Integer()).Compile();
+
+        Assert.True(parser.TryParse(" 42", out var result1));
+        Assert.Equal(42, result1);
+
+        allowWhiteSpace = false;
+
+        Assert.True(parser.TryParse("42", out var result2));
+        Assert.Equal(42, result2);
+
+        Assert.False(parser.TryParse(" 42", out _));
+    }
+
+    [Fact]
+    public void SelectShouldCompileFailWhenSelectorReturnsNull()
+    {
+        var parser = Select<long>(_ => null!).Compile();
+
+        Assert.False(parser.TryParse("123", out _));
+    }
+
+    [Fact]
+    public void SelectShouldCompileHonorConcreteParseContext()
+    {
+        var parser = Select<CustomCompileParseContext, string>(context => context.PreferYes ? Literals.Text("yes") : Literals.Text("no")).Compile();
+
+        var yesContext = new CustomCompileParseContext(new Scanner("yes")) { PreferYes = true };
+        Assert.True(parser.TryParse(yesContext, out var yes, out _));
+        Assert.Equal("yes", yes);
+
+        var noContext = new CustomCompileParseContext(new Scanner("no")) { PreferYes = false };
+        Assert.True(parser.TryParse(noContext, out var no, out _));
+        Assert.Equal("no", no);
     }
 
     [Fact]
@@ -806,14 +923,14 @@ public class CompileTests
         var parser1 = Literals.Text("not", caseInsensitive: true).Compile();
 
         Assert.Equal("not", parser1.Parse("not"));
-        Assert.Equal("not", parser1.Parse("nOt"));
-        Assert.Equal("not", parser1.Parse("NOT"));
+        Assert.Equal("nOt", parser1.Parse("nOt"));
+        Assert.Equal("NOT", parser1.Parse("NOT"));
 
         var parser2 = Terms.Text("not", caseInsensitive: true).Compile();
 
         Assert.Equal("not", parser2.Parse("not"));
-        Assert.Equal("not", parser2.Parse("nOt"));
-        Assert.Equal("not", parser2.Parse("NOT"));
+        Assert.Equal("nOt", parser2.Parse("nOt"));
+        Assert.Equal("NOT", parser2.Parse("NOT"));
     }
 
     [Fact]
@@ -826,7 +943,7 @@ public class CompileTests
             ).Compile();
 
         Assert.Equal("not", parser.Parse("not"));
-        Assert.Equal("not", parser.Parse("nOt"));
+        Assert.Equal("nOt", parser.Parse("nOt"));
         Assert.Equal("abc", parser.Parse("abc"));
         Assert.Equal("aBC", parser.Parse("aBC"));
         Assert.Null(parser.Parse("ABC"));
@@ -836,7 +953,44 @@ public class CompileTests
     [Fact]
     public void ShouldReturnElse()
     {
-        var parser = Literals.Integer().Then<long?>(x => x).Else(null).Compile();
+        var parser = Literals.Integer().Then<long?>(x => x).Else((long?)null).Compile();
+
+        Assert.True(parser.TryParse("123", out var result1));
+        Assert.Equal(123, result1);
+
+        Assert.True(parser.TryParse(" 123", out var result2));
+        Assert.Null(result2);
+    }
+
+    [Fact]
+    public void ShouldReturnElseFromFunction()
+    {
+        var parser = Literals.Integer().Then<decimal>().Else(context => -1m).Compile();
+
+        Assert.True(parser.TryParse("123", out var result1));
+        Assert.Equal(123, result1);
+
+        Assert.True(parser.TryParse(" 123", out var result2));
+        Assert.Equal(-1m, result2);
+    }
+
+    [Fact]
+    public void ElseFunctionShouldReceiveContext()
+    {
+        var parser = Literals.Integer().Then<int>().Else(context => context.Scanner.Cursor.Position.Offset).Compile();
+
+        Assert.True(parser.TryParse("123", out var result1));
+        Assert.Equal(123, result1);
+
+        // When parser fails, it should return the current position (which is 0 before whitespace is skipped)
+        Assert.True(parser.TryParse(" 123", out var result2));
+        Assert.Equal(0, result2);
+    }
+
+    [Fact]
+    public void ElseFunctionWithNullableValue()
+    {
+        var parser = Literals.Integer().Then<long?>(x => x).Else(context => (long?)null).Compile();
 
         Assert.True(parser.TryParse("123", out var result1));
         Assert.Equal(123, result1);

@@ -1,5 +1,7 @@
+using Parlot.Tests.Calc;
 using System;
 using System.Buffers;
+using System.Globalization;
 using Xunit;
 
 namespace Parlot.Tests;
@@ -132,30 +134,60 @@ public class ScannerTests
         // New lines are not considered white spaces
         Scanner s = new("Lorem ipsum   \r\n   ");
 
+        Assert.Equal(1, s.Cursor.Position.Line);
+
         Assert.False(s.SkipWhiteSpace());
+        Assert.Equal(1, s.Cursor.Position.Line);
 
         s.ReadNonWhiteSpace();
 
         Assert.True(s.SkipWhiteSpace());
         Assert.Equal(6, s.Cursor.Position.Offset);
+        Assert.Equal(1, s.Cursor.Position.Line);
 
         s.ReadNonWhiteSpace();
 
         Assert.True(s.SkipWhiteSpace());
         Assert.Equal(14, s.Cursor.Position.Offset);
+        Assert.Equal(1, s.Cursor.Position.Line);
 
         Assert.True(s.SkipWhiteSpaceOrNewLine());
         Assert.Equal(19, s.Cursor.Position.Offset);
+        Assert.Equal(2, s.Cursor.Position.Line);
 
         Assert.True(s.Cursor.Eof);
+        Assert.Equal(2, s.Cursor.Position.Line);
 
         Assert.False(new Scanner("a").SkipWhiteSpaceOrNewLine());
         Assert.False(new Scanner("a").SkipWhiteSpace());
     }
 
+    [Theory]
+    [InlineData("Loremipsum")]
+    [InlineData("a")]
+    [InlineData("")]
+    [InlineData("\r\n\t")]
+    [InlineData("\n\t")]
+    public void SkipWhiteSpaceWithNoSpacesReturnsFalse(string text)
+    {
+        Scanner s = new(text);
+        Assert.False(s.SkipWhiteSpace());
+    }
+
+    [Theory]
+    [InlineData(" Loremipsum")]
+    [InlineData("  a")]
+    [InlineData("\t")]
+    public void SkipWhiteSpaceWithSpacesReturnsTrue(string text)
+    {
+        Scanner s = new(text);
+        Assert.True(s.SkipWhiteSpace(), text);
+    }
+
     [Fact]
     public void ReadIdentifierShouldReadIdentifier()
     {
+        #pragma warning disable CS0618 // Type or member is obsolete
         Scanner s = new("a $abc 123");
 
         Assert.True(s.ReadIdentifier(out var result));
@@ -169,6 +201,7 @@ public class ScannerTests
         s.SkipWhiteSpace();
 
         Assert.False(s.ReadIdentifier());
+        #pragma warning restore CS0618 // Type or member is obsolete
     }
 
     [Fact]
@@ -176,14 +209,9 @@ public class ScannerTests
     {
         Scanner s = new("aaa");
 
-        Assert.True(s.ReadChar('a', out var result));
-        Assert.Equal("a", result);
-
-        Assert.True(s.ReadChar('a', out result));
-        Assert.Equal("a", result);
-
-        Assert.True(s.ReadChar('a', out result));
-        Assert.Equal("a", result);
+        Assert.True(s.ReadChar('a'));
+        Assert.True(s.ReadChar('a'));
+        Assert.True(s.ReadChar('a'));
 
         Assert.False(s.ReadChar('a'));
     }
@@ -286,6 +314,7 @@ public class ScannerTests
     [InlineData("123a", "123")]
     [InlineData("123.0", "123")]
     [InlineData("123.0a", "123")]
+    [InlineData("123.", "123")]
     [InlineData("123 ", "123")]
     public void ShouldReadValidInteger(string text, string expected)
     {
@@ -295,10 +324,12 @@ public class ScannerTests
 
     [Theory]
     [InlineData(" 1")]
-    [InlineData("123.e")]
+    [InlineData("abc")]
+    [InlineData(".")]
+    [InlineData(",")]
     public void ShouldNotReadInvalidDecimal(string text)
     {
-        Assert.False(new Scanner(text).ReadDecimal());
+        Assert.False(new Scanner(text).ReadDecimal(Fluent.NumberOptions.Any, groupSeparator: ',', decimalSeparator: '.', number: out _));
     }
 
     [Theory]
@@ -355,5 +386,68 @@ public class ScannerTests
     {
         var s = new Scanner(input);
         Assert.True(s.ReadQuotedString());
+    }
+
+    [Theory]
+    [InlineData("123,456", "123,456")]
+    [InlineData("123,456,789", "123,456,789")]
+    public void ShouldReadNumberWithMultipleGroupSeparators(string input, string expected)
+    {
+        Scanner s = new(input);
+
+        Assert.True(s.ReadDecimal(Fluent.NumberOptions.AllowGroupSeparators, out var result));
+        Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData("123", "123")]
+    [InlineData("123,123", "123,123")]
+    [InlineData("123,a", "123")]
+    [InlineData("123,123,a", "123,123")]
+    [InlineData("123,123,123", "123,123,123")]
+    [InlineData("123,.1", "123")]
+    [InlineData("123,.e", "123")]
+    [InlineData("123,e", "123")]
+    [InlineData("123,", "123")]
+    public void ShouldReadDecimalWithGroupSeparator(string input, string expected)
+    {
+        Scanner s = new(input);
+
+        Assert.True(s.ReadDecimal(Fluent.NumberOptions.AllowGroupSeparators | Fluent.NumberOptions.AllowDecimalSeparator, out var result, groupSeparator: ',', decimalSeparator: '.'));
+        Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData("123.456", "123.456")]
+    [InlineData("123.456a", "123.456")]
+    [InlineData("123.a", "123.")]
+    [InlineData("123.456.789", "123.456")]
+    [InlineData("123.", "123.")]
+    public void ShouldReadDecimalWithDecimalSeparator(string input, string expected)
+    {
+        Scanner s = new(input);
+
+        Assert.True(s.ReadDecimal(Fluent.NumberOptions.AllowDecimalSeparator, out var result, decimalSeparator: '.'));
+        Assert.True(decimal.TryParse(expected, NumberStyles.Float, CultureInfo.InvariantCulture, out _));
+        Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData("123.456", "123")]
+    [InlineData("123.456a", "123")]
+    [InlineData("123.a", "123")]
+    [InlineData("123.456.789", "123")]
+    [InlineData("123.", "123")]
+    [InlineData("123.e", "123")]
+    [InlineData("123.e1", "123")]
+    [InlineData("123e", "123")]
+    [InlineData("123e1", "123e1")]
+    public void ShouldReadIntegerWithExponent(string input, string expected)
+    {
+        Scanner s = new(input);
+
+        Assert.True(s.ReadDecimal(Fluent.NumberOptions.Integer | Fluent.NumberOptions.AllowExponent, out var result, decimalSeparator: '.'));
+        Assert.True(decimal.TryParse(expected, NumberStyles.AllowExponent, CultureInfo.InvariantCulture, out _));
+        Assert.Equal(expected, result);
     }
 }
